@@ -28,6 +28,8 @@
         #score { font-size: 28px; font-weight: 700; color: #4df; }
         #length-label { font-size: 13px; color: #8af; opacity: 0.7; }
         #kills-display { font-size: 14px; color: #f8a; margin-top: 4px; }
+        #streak-display { font-size: 13px; color: #fbbf24; margin-top: 2px; transition: all 0.2s; }
+        #streak-display.active { color: #ff6; text-shadow: 0 0 8px #fbbf24; font-weight: 700; }
         #best-display { font-size: 12px; color: #aaa; margin-top: 2px; }
 
         /* ── Instructions ── */
@@ -58,6 +60,17 @@
         #leaderboard li { margin-bottom: 3px; line-height: 1.5; }
         .lb-you { color: #fff; font-weight: 700; text-shadow: 0 0 6px #4df; }
         .lb-boss { color: #ff6666; font-weight: 700; text-shadow: 0 0 6px #f33; }
+
+        /* ── Speed Mode Badge ── */
+        #speed-badge {
+            position: absolute; top: 80px; left: 20px; z-index: 10;
+            pointer-events: none;
+            background: linear-gradient(135deg, rgba(255,180,0,0.2), rgba(255,100,0,0.15));
+            padding: 4px 14px; border-radius: 20px;
+            border: 1px solid rgba(255,180,0,0.3);
+            font-size: 13px; font-weight: 700; color: #fbbf24;
+            display: none; letter-spacing: 1px;
+        }
 
         /* ── Kill Feed ── */
         #kill-feed {
@@ -155,6 +168,7 @@
         <h1>SLITHER</h1>
         <p>Eat, grow, dominate.</p>
         <button class="play-btn" id="play-btn">PLAY</button>
+        <button class="play-btn" id="play-btn-fast" style="margin-top:10px;background:linear-gradient(135deg,#fbbf24,#f97316);font-size:18px;padding:10px 40px">⚡ FAST MODE</button>
         <div class="best-score-start" id="best-start"></div>
     </div>
 
@@ -163,11 +177,13 @@
         <div id="length-label">SCORE</div>
         <div id="score">20</div>
         <div id="kills-display">☠ Kills: 0</div>
+        <div id="streak-display"></div>
         <div id="best-display"></div>
     </div>
     <div id="instructions" style="display:none">
-        Mouse to steer · Click or Space to boost
+        Mouse to steer · Click or Space to boost · F to toggle fast mode
     </div>
+    <div id="speed-badge">⚡ 1.75x FAST</div>
     <div id="boost-bar-wrap"><div id="boost-bar"></div></div>
 
     <!-- Leaderboard -->
@@ -213,7 +229,7 @@
         window.addEventListener('resize', () => { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; });
 
         // ── Constants ──
-        const WORLD = 4000, FOOD_N = 1500, AI_N = 25;
+        const WORLD = 4000, FOOD_N = 2000, AI_N = 40;
         const SPD = 4, BOOST = 7, TURN = 0.12, RAD = 12;
         const PI2 = Math.PI * 2;
 
@@ -224,6 +240,12 @@
         let lastT = 0, camX = 0, camY = 0, frame = 0;
         let gameTime = 0, playerKills = 0, peakScore = 0;
         let screenShake = 0;
+        let killStreak = 0, lastKillTime = 0;
+        const KILL_STREAK_TIMEOUT = 7.5; // seconds
+        const streakEl = document.getElementById('streak-display');
+        const speedBadge = document.getElementById('speed-badge');
+        let fastMode = false;
+        let gameSpeed = 1.0; // 1.0 normal, 1.75 fast
         let bestScore = parseInt(localStorage.getItem('slither_best') || '0');
 
         // Show best score on start screen
@@ -235,7 +257,14 @@
         addEventListener('mousemove', e => { mx = e.clientX; my = e.clientY; });
         addEventListener('mousedown', () => mDown = true);
         addEventListener('mouseup', () => mDown = false);
-        addEventListener('keydown', e => { if (e.code==='Space'){e.preventDefault(); spDown=true;} });
+        addEventListener('keydown', e => {
+            if (e.code==='Space'){e.preventDefault(); spDown=true;}
+            if (e.code==='KeyF' && !isOver) {
+                fastMode = !fastMode;
+                gameSpeed = fastMode ? 1.75 : 1.0;
+                speedBadge.style.display = fastMode ? '' : 'none';
+            }
+        });
         addEventListener('keyup', e => { if (e.code==='Space'){e.preventDefault(); spDown=false;} });
 
         // ── Color Palettes ──
@@ -291,7 +320,8 @@
             'Viper','Cobra','Mamba','Serpent','Naga','Python','Basilisk','Hydra',
             'Draco','Asp','Taipan','Krait','Adder','Boa','Rattler','Sidewinder',
             'Slick','Fang','Coil','Striker','Scorch','Frost','Shadow','Blitz',
-            'Nova','Phantom','Storm','Ghost','Blade','Rex'
+            'Nova','Phantom','Storm','Ghost','Blade','Rex','Venom','Onyx',
+            'Sable','Jinx','Razor','Havoc','Hex','Wraith','Crimson','Kronos'
         ];
         let nameIdx = 0;
         function nextBotName() { return BOT_NAMES[(nameIdx++) % BOT_NAMES.length]; }
@@ -311,11 +341,15 @@
                 this.angle = Math.random() * PI2;
                 this.targetAngle = this.angle;
                 this.score = isBoss && player ? player.score : 20;
-                this.radius = isBoss ? RAD * 1.5 : RAD;
+                this.baseRadius = isBoss ? RAD * 1.5 : RAD;
+                this.radius = this.baseRadius;
                 this.speed = SPD;
                 this.baseSpeed = SPD;
                 this.dead = false;
                 this.killedBy = null;
+                // AI personality: 0=forager, 1=hunter, 2=ambusher
+                this.personality = isBoss ? 1 : ~~(Math.random() * 3);
+                this.huntTarget = null;
                 this.segments = [];
                 for (let i = 0; i < this.targetLen(); i++) this.segments.push({x, y});
             }
@@ -324,6 +358,8 @@
 
             update(dt) {
                 if (this.dead) return;
+                // Dynamic radius: subtle growth like slither.io (log curve, max 1.6x base)
+                this.radius = this.baseRadius * Math.min(1.6, 1 + Math.log10(1 + this.score / 100) * 0.35);
                 if (this.isPlayer) {
                     let psx = W/2 + (this.x - (camX + W/2));
                     let psy = H/2 + (this.y - (camY + H/2));
@@ -355,11 +391,12 @@
                 let ad = this.targetAngle - this.angle;
                 while (ad > Math.PI) ad -= PI2;
                 while (ad < -Math.PI) ad += PI2;
-                this.angle += Math.sign(ad) * Math.min(Math.abs(ad), TURN * dt * (this.isPlayer ? 1 : 0.8));
+                let turnMult = this.isPlayer ? 1 : (this.isBoss ? 0.95 : 0.8);
+                this.angle += Math.sign(ad) * Math.min(Math.abs(ad), TURN * dt * turnMult * gameSpeed);
 
                 // Move
-                this.x += Math.cos(this.angle) * this.speed * dt;
-                this.y += Math.sin(this.angle) * this.speed * dt;
+                this.x += Math.cos(this.angle) * this.speed * dt * gameSpeed;
+                this.y += Math.sin(this.angle) * this.speed * dt * gameSpeed;
 
                 // Boundary
                 if (this.x < 0 || this.x > WORLD || this.y < 0 || this.y > WORLD) { this.die(null); return; }
@@ -398,60 +435,150 @@
             }
 
             runAI(dt) {
-                // Food seek
-                let best = null, bd = 600*600;
+                // ── Find nearest food ──
+                let bestFood = null, bd = 600*600;
+                // Ambushers prefer high-value food (dropped from dead snakes)
+                let lookRadius = this.personality === 2 ? 800 : 600;
+                let lr2 = lookRadius * lookRadius;
                 for (let i = 0; i < food.length; i += 3) {
                     let f = food[i], dx = f.x-this.x, dy = f.y-this.y;
-                    if (Math.abs(dx)>600||Math.abs(dy)>600) continue;
+                    if (Math.abs(dx)>lookRadius||Math.abs(dy)>lookRadius) continue;
                     let d = dx*dx+dy*dy;
-                    if (d < bd) { bd = d; best = f; }
+                    // Ambushers value high-value food more
+                    let weight = this.personality === 2 ? d / (f.value * f.value) : d;
+                    if (weight < bd) { bd = weight; bestFood = f; }
                 }
-                if (best) this.targetAngle = Math.atan2(best.y-this.y, best.x-this.x);
+                if (bestFood) this.targetAngle = Math.atan2(bestFood.y-this.y, bestFood.x-this.x);
 
-                // Wall avoid
-                let la = 150;
+                // ── Strategic: Hunt smaller snakes ──
+                if (this.personality === 1 && this.score > 60) {
+                    let prey = null, preyDist = 400*400;
+                    for (let o of snakes) {
+                        if (o === this || o.dead || o.isBoss) continue;
+                        // Only hunt snakes smaller than us
+                        if (o.score >= this.score * 0.7) continue;
+                        let dx = o.x - this.x, dy = o.y - this.y;
+                        let d2 = dx*dx + dy*dy;
+                        if (d2 < preyDist) { preyDist = d2; prey = o; }
+                    }
+                    if (prey) {
+                        this.huntTarget = prey;
+                        // Try to intercept: aim ahead of where they're going
+                        let leadDist = Math.sqrt(preyDist) * 0.3;
+                        let lx = prey.x + Math.cos(prey.angle) * leadDist;
+                        let ly = prey.y + Math.sin(prey.angle) * leadDist;
+                        this.targetAngle = Math.atan2(ly - this.y, lx - this.x);
+                        // Boost to close the gap if we're big enough
+                        if (preyDist < 200*200 && this.score > 80 && this.speed < BOOST && Math.random() < 0.03*dt) {
+                            this.speed = BOOST;
+                            setTimeout(() => { if (!this.dead) this.speed = this.baseSpeed; }, 800+Math.random()*800);
+                        }
+                    } else {
+                        this.huntTarget = null;
+                    }
+                }
+
+                // ── Strategic: Ambusher circles around large snakes ──
+                if (this.personality === 2 && this.score > 40) {
+                    let bigSnake = null, bigDist = 600*600;
+                    for (let o of snakes) {
+                        if (o === this || o.dead) continue;
+                        if (o.score < this.score * 1.5) continue; // Only stalk bigger snakes
+                        let dx = o.x - this.x, dy = o.y - this.y;
+                        let d2 = dx*dx + dy*dy;
+                        if (d2 < bigDist) { bigDist = d2; bigSnake = o; }
+                    }
+                    if (bigSnake) {
+                        // Circle at a safe distance, waiting for them to die
+                        let dist = Math.sqrt(bigDist);
+                        let angleToTarget = Math.atan2(bigSnake.y - this.y, bigSnake.x - this.x);
+                        if (dist > 200) {
+                            // Approach but at an offset angle (flanking)
+                            this.targetAngle = angleToTarget + (Math.random() < 0.5 ? 0.5 : -0.5);
+                        } else {
+                            // Too close, orbit perpendicular
+                            this.targetAngle = angleToTarget + Math.PI/2;
+                        }
+                    }
+                }
+
+                // ── Wall avoid ──
+                let la = this.isBoss ? 250 : 150;
                 let px = this.x + Math.cos(this.angle)*la, py = this.y + Math.sin(this.angle)*la;
                 if (px < 100) this.targetAngle = 0;
                 else if (px > WORLD-100) this.targetAngle = Math.PI;
                 else if (py < 100) this.targetAngle = Math.PI/2;
                 else if (py > WORLD-100) this.targetAngle = -Math.PI/2;
 
-                // Snake avoidance
+                // ── Snake avoidance ──
                 let dL = 0, dR = 0;
+                let avoidRange = this.isBoss ? 60000 : 40000;
                 for (let o of snakes) {
                     if (o === this || o.dead) continue;
-                    let ign = this.isBoss ? Math.max(0.05, 0.45 - (player.score/2000)) : 0.45;
+                    let ign = this.isBoss ? Math.max(0.02, 0.30 - (player.score/800)) : 0.45;
                     if (o.isPlayer && Math.random() < ign) continue;
-                    for (let i = 0; i < o.segments.length; i += 5) {
+                    // Hunters are less cautious around their prey
+                    if (this.huntTarget === o && Math.random() < 0.6) continue;
+                    for (let i = 0; i < o.segments.length; i += (this.isBoss ? 3 : 5)) {
                         let s = o.segments[i], dx = s.x-this.x, dy = s.y-this.y, d2 = dx*dx+dy*dy;
-                        if (d2 < 40000) {
+                        if (d2 < avoidRange) {
                             let d = Math.sqrt(d2), at = Math.atan2(dy,dx), ad = at - this.angle;
                             while (ad > Math.PI) ad -= PI2; while (ad < -Math.PI) ad += PI2;
                             if (Math.abs(ad) < Math.PI/2) {
-                                let t = 200 - d;
+                                let t = Math.sqrt(avoidRange) - d;
                                 if (ad > 0) dR += t; else dL += t;
                             }
                         }
                     }
                 }
-                if (dL > 0 || dR > 0) this.targetAngle += dL > dR ? -1.5 : 1.5;
+                if (dL > 0 || dR > 0) {
+                    this.targetAngle += dL > dR ? -1.5 : 1.5;
+                    // Smart flee: boost away from danger if it's serious
+                    if ((dL + dR) > 300 && this.score > 50 && this.speed < BOOST && Math.random() < 0.04*dt) {
+                        this.speed = BOOST;
+                        setTimeout(() => { if (!this.dead) this.speed = this.baseSpeed; }, 400+Math.random()*600);
+                    }
+                }
 
-                // Boost
-                let bc = this.isBoss ? 0.02+(player.score/10000) : 0.005;
-                if (this.score > 200 && Math.random() < bc*dt) {
-                    this.speed = BOOST;
-                    let t = 500+Math.random()*1500; if (this.isBoss) t *= 1.5;
+                // ── Random boost for all AI ──
+                let bc = this.isBoss ? 0.04+(player.score/5000) : 0.008;
+                if (this.score > 100 && Math.random() < bc*dt) {
+                    this.speed = this.isBoss ? BOOST + 1 : BOOST;
+                    let t = 500+Math.random()*1500; if (this.isBoss) t *= 2;
                     setTimeout(() => { if (!this.dead) this.speed = this.baseSpeed; }, t);
                 }
 
-                // Boss hunt
-                if (this.isBoss && player && !player.dead && player.score > 100) {
+                // ── Boss Threat Behavior ──
+                if (this.isBoss && player && !player.dead) {
                     let dx = player.x-this.x, dy = player.y-this.y;
-                    if (dx*dx+dy*dy < 1e6 && dL===0 && dR===0) {
-                        let a = Math.atan2(dy,dx) + (Math.random()-.5);
-                        let ad = a - this.angle;
-                        while (ad > Math.PI) ad -= PI2; while (ad < -Math.PI) ad += PI2;
-                        this.targetAngle += Math.sign(ad)*0.05;
+                    let dist2 = dx*dx+dy*dy;
+                    let dist = Math.sqrt(dist2);
+                    let engageRange = 1500;
+
+                    if (dist < engageRange) {
+                        let angleToPlayer = Math.atan2(dy, dx);
+
+                        if (dL === 0 && dR === 0) {
+                            if (dist < 300) {
+                                let playerFwd = player.angle;
+                                let leadX = player.x + Math.cos(playerFwd) * 120;
+                                let leadY = player.y + Math.sin(playerFwd) * 120;
+                                let interceptAngle = Math.atan2(leadY - this.y, leadX - this.x);
+                                interceptAngle += (Math.random() < 0.5 ? 1 : -1) * 0.3;
+                                let ad = interceptAngle - this.angle;
+                                while (ad > Math.PI) ad -= PI2; while (ad < -Math.PI) ad += PI2;
+                                this.targetAngle += Math.sign(ad) * 0.15;
+                            } else {
+                                let ad = angleToPlayer - this.angle;
+                                while (ad > Math.PI) ad -= PI2; while (ad < -Math.PI) ad += PI2;
+                                this.targetAngle += Math.sign(ad) * 0.1;
+                            }
+                        }
+
+                        if (dist < 500 && this.speed < BOOST && Math.random() < 0.06 * dt) {
+                            this.speed = BOOST + 1;
+                            setTimeout(() => { if (!this.dead) this.speed = this.baseSpeed; }, 1000 + Math.random()*1000);
+                        }
                     }
                 }
             }
@@ -495,8 +622,18 @@
                 } else {
                     if (killer && killer.isPlayer) {
                         playerKills++;
+                        // Kill streak logic
+                        killStreak++;
+                        lastKillTime = gameTime;
                         killsEl.textContent = `☠ Kills: ${playerKills}`;
-                        screenShake = 5;
+                        if (killStreak > 1) {
+                            streakEl.textContent = `🔥 ${killStreak}x Streak!`;
+                            streakEl.classList.add('active');
+                        } else {
+                            streakEl.textContent = '';
+                            streakEl.classList.remove('active');
+                        }
+                        screenShake = 5 + killStreak;
                     }
                     setTimeout(() => {
                         if (!isOver) snakes.push(new Snake(Math.random()*WORLD, Math.random()*WORLD, false));
@@ -628,9 +765,12 @@
             document.getElementById('instructions').style.display = '';
             document.getElementById('leaderboard').style.display = '';
             isOver = false; frame = 0; gameTime = 0; playerKills = 0; peakScore = 20;
+            killStreak = 0; lastKillTime = 0;
             snakes = []; food = []; particles = []; nameIdx = 0;
             scoreEl.innerText = '20';
             killsEl.textContent = '☠ Kills: 0';
+            streakEl.textContent = ''; streakEl.classList.remove('active');
+            speedBadge.style.display = fastMode ? '' : 'none';
             bestEl.textContent = bestScore > 0 ? `Best: ${bestScore}` : '';
             spawnFood(FOOD_N);
             player = new Snake(WORLD/2, WORLD/2, true, ['#00ffee','#00bbcc']);
@@ -668,13 +808,20 @@
         }
 
         function updateLeaderboard() {
+            // Kill streak timeout check
+            if (killStreak > 0 && gameTime - lastKillTime > KILL_STREAK_TIMEOUT) {
+                killStreak = 0;
+                streakEl.textContent = '';
+                streakEl.classList.remove('active');
+            }
+
             if (bossSnake && !bossSnake.dead && player && !player.dead) {
-                bossSnake.score = Math.max(50, player.score * 1.1);
-                bossSnake.baseSpeed = SPD + Math.min(2, player.score / 1000);
+                bossSnake.score = Math.max(50, player.score * 1.15); // 15% larger than player
+                bossSnake.baseSpeed = SPD + Math.min(2.5, player.score / 600); // Faster scaling
                 if (bossSnake.speed < BOOST) bossSnake.speed = bossSnake.baseSpeed;
             }
-            if ((!bossSnake || bossSnake.dead) && player && player.score > 150 && frame % 300 === 0) {
-                bossSnake = null; createBoss();
+            if ((!bossSnake || bossSnake.dead) && player && player.score > 100 && frame % 200 === 0) {
+                bossSnake = null; createBoss(); // Respawns faster and at lower threshold
             }
             let sorted = [...snakes].filter(s=>!s.dead).sort((a,b)=>b.score-a.score).slice(0,10);
             let html = '';
@@ -802,7 +949,8 @@
         }
 
         // ── Init: show start screen ──
-        document.getElementById('play-btn').addEventListener('click', startGame);
+        document.getElementById('play-btn').addEventListener('click', () => { fastMode = false; gameSpeed = 1.0; startGame(); });
+        document.getElementById('play-btn-fast').addEventListener('click', () => { fastMode = true; gameSpeed = 1.75; startGame(); });
     </script>
 </body>
 </html>
